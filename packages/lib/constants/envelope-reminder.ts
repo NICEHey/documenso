@@ -1,3 +1,4 @@
+import { DocumentDistributionMethod } from '@prisma/client';
 import type { DurationLikeObject } from 'luxon';
 import { Duration } from 'luxon';
 import { z } from 'zod';
@@ -112,4 +113,48 @@ export const resolveNextReminderAt = (options: {
   }
 
   return candidate;
+};
+
+/**
+ * Resolve the effective reminder configuration for a document at runtime.
+ *
+ * The envelope editor stores an empty (`null`) `reminderSettings` to mean
+ * "inherit the Team/Organisation default", so `null` must NOT be treated as
+ * "reminders off". This function centralises that inheritance rule so the
+ * first send, the recompute-on-settings-change path and the reminder job all
+ * agree on the same effective config:
+ *
+ * - Manually distributed documents (`distributionMethod === NONE`) never send
+ *   reminders, so the effective config is always `null`.
+ * - A document with an explicit `documentReminderSettings` always uses it.
+ * - A document that inherits (`documentReminderSettings === null`) falls back
+ *   to the derived Team/Organisation `inheritedReminderSettings`.
+ *
+ * The returned config still carries the disabled semantics (`sendAfter` /
+ * `repeatEvery` may be `{ disabled: true }`), so `resolveNextReminderAt`
+ * continues to honour explicitly disabled first/repeat reminders.
+ *
+ * Returns the effective settings, or `null` when reminders are disabled.
+ */
+export const resolveEffectiveReminderSettings = (options: {
+  distributionMethod: DocumentDistributionMethod;
+  documentReminderSettings: unknown;
+  inheritedReminderSettings: unknown;
+}): TEnvelopeReminderSettings | null => {
+  const { distributionMethod, documentReminderSettings, inheritedReminderSettings } = options;
+
+  if (distributionMethod === DocumentDistributionMethod.NONE) {
+    return null;
+  }
+
+  const source =
+    documentReminderSettings !== null && documentReminderSettings !== undefined
+      ? documentReminderSettings
+      : inheritedReminderSettings;
+
+  if (source === null || source === undefined) {
+    return null;
+  }
+
+  return ZEnvelopeReminderSettings.parse(source);
 };

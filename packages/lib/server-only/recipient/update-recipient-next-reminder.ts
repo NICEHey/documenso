@@ -1,7 +1,11 @@
 import { prisma } from '@documenso/prisma';
 import { DocumentDistributionMethod, RecipientRole, SendStatus, SigningStatus } from '@prisma/client';
 
-import { resolveNextReminderAt, ZEnvelopeReminderSettings } from '../../constants/envelope-reminder';
+import {
+  type TEnvelopeReminderSettings,
+  resolveNextReminderAt,
+} from '../../constants/envelope-reminder';
+import { resolveEnvelopeReminderSettings } from './resolve-envelope-reminder-settings';
 
 /**
  * Compute and store `nextReminderAt` for a single recipient.
@@ -17,7 +21,7 @@ export const updateRecipientNextReminder = async (options: {
   lastReminderSentAt: Date | null;
   reminderCount?: number;
   resetReminderCount?: boolean;
-  reminderSettings?: ReturnType<typeof ZEnvelopeReminderSettings.parse> | null;
+  reminderSettings?: TEnvelopeReminderSettings | null;
 }) => {
   const { recipientId, envelopeId, sentAt, lastReminderSentAt, reminderCount = 0, resetReminderCount } = options;
 
@@ -26,11 +30,18 @@ export const updateRecipientNextReminder = async (options: {
   if (settings === undefined) {
     const envelope = await prisma.envelope.findFirst({
       where: { id: envelopeId },
-      select: { documentMeta: { select: { reminderSettings: true } } },
+      select: {
+        teamId: true,
+        documentMeta: { select: { reminderSettings: true, distributionMethod: true } },
+      },
     });
 
-    settings = envelope?.documentMeta?.reminderSettings
-      ? ZEnvelopeReminderSettings.parse(envelope.documentMeta.reminderSettings)
+    settings = envelope
+      ? await resolveEnvelopeReminderSettings({
+          teamId: envelope.teamId,
+          distributionMethod: envelope.documentMeta?.distributionMethod ?? DocumentDistributionMethod.EMAIL,
+          documentReminderSettings: envelope.documentMeta?.reminderSettings ?? null,
+        })
       : null;
   }
 
@@ -58,19 +69,20 @@ export const recomputeNextReminderForEnvelope = async (envelopeId: string) => {
   const envelope = await prisma.envelope.findFirst({
     where: { id: envelopeId },
     select: {
+      teamId: true,
       documentMeta: {
         select: { reminderSettings: true, distributionMethod: true },
       },
     },
   });
 
-  // No reminders for manually distributed documents.
-  const isEmailDistribution = envelope?.documentMeta?.distributionMethod !== DocumentDistributionMethod.NONE;
-
-  const settings =
-    isEmailDistribution && envelope?.documentMeta?.reminderSettings
-      ? ZEnvelopeReminderSettings.parse(envelope.documentMeta.reminderSettings)
-      : null;
+  const settings = envelope
+    ? await resolveEnvelopeReminderSettings({
+        teamId: envelope.teamId,
+        distributionMethod: envelope.documentMeta?.distributionMethod ?? DocumentDistributionMethod.EMAIL,
+        documentReminderSettings: envelope.documentMeta?.reminderSettings ?? null,
+      })
+    : null;
 
   const now = new Date();
 
